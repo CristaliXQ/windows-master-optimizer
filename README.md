@@ -1,39 +1,36 @@
-# Windows Master Optimizer Ultra v6.1
+# Windows 11 Optimizer
 
-Высокопроизводительный комплекс тонкой настройки ядра NT, подсистем памяти, дискового I/O, графического конвейера DWM и устранения задержек (DPC/ISR Jitter) в Windows 10/11.
+Чистый и прозрачный оптимизатор для Windows 11 без обфускации и плацебо-твиков.
 
-## Основные возможности
+## Режимы работы (4 пункта)
 
-1. **Комплексная ультра-оптимизация (All-in-One)**:
-   - Калибровка таймеров Invariant TSC и стабилизация `timeBeginPeriod(1)`.
-   - Настройка `Win32PrioritySeparation (0x26)`, `Multimedia SystemProfile` и отключение `PowerThrottling`.
-   - Оптимизация дискового стека, Disable8dot3, NtfsMftZoneReservation и прямых очередей Direct I/O.
-   - Удержание ядра в физической памяти (`DisablePagingExecutive = 1`), запрет сжатия памяти (`Disable-MMAgent`).
-   - Аппаратный IRQ Affinity Steering и изоляция прерываний GPU / USB.
-   - Оптимизация мыши MarkC 1:1, отключение Enhanced Pointer Precision.
-   - Изоляция аудиоподсистемы (`audiodg.exe`) в реальном времени.
-   - Автоподбор и привязка Java-сред (Minecraft / SyntaxClient / PrismLauncher) к дискретному GPU.
+1. **`[1]` Полная оптимизация**
+   - Полное отключение анимаций Windows 11 (реестр + мгновенный Win32 `SystemParametersInfo` без перезагрузки).
+   - Ускорение отклика UI (`MenuShowDelay=0`, `Win32PrioritySeparation=38`, `EnableTransparency=0`, безопасные таймауты).
+   - **Мышь и тачпад не затрагиваются вообще** (фиксируется эталонный SHA256-слепок до и после).
+   - Удаление системной телеметрии и фонового трафика (`DiagTrack`, `dmwappushservice`, `AllowTelemetry=0`, `DeliveryOptimization=0`, Bing/Copilot/Widgets/Advertising/ContentDeliveryManager, задачи планировщика и ETW-сборщ��ки).
+   - Безопасная очистка фоновых пожирателей ОЗУ и `%TEMP%` с защитой белого списка (VPN/прокси, IDE, игры, браузеры).
+   - Адаптация под тип диска (отключение `SysMain` и включение `TRIM` на SSD/NVMe) и сохранение `Pagefile` + `MemoryCompression` для стабильной работы несколько дней без перезагрузки.
 
-2. **Модуль ревитализации и сброса деградации аптайма (Uptime Anti-Rot)**:
-   - Мягкий перезапуск DWM (`taskkill /f /im dwm.exe`) за 150 мс с пересозданием чистых DirectX swapchains и сбросом VRAM.
-   - Выгрузка зависших фоновых хостов XAML (`TextInputHost`, `SearchHost`, `StartMenuExperienceHost`, `Widgets`).
-   - Сброс утечек аудиодвижка `audiodg.exe` и кэша шрифтов `FontCache`.
-   - Сброс DNS/NetBIOS резолвера (`Clear-DnsClientCache`).
-   - Нативный NT-сброс Standby-листа RAM и системных рабочих наборов (`[WinNativeOptimizer]::FlushStandbyList()`).
-   - Отключение Fast Startup (`HiberbootEnabled = 0`) для гарантии 100% холодного чистого старта при каждом выключении.
+2. **`[2]` Бенчмарки и определение параметров ПК**
+   - Сводка характеристик (Windows 11 Build, аптайм, CPU, GPU, RAM, Commit Charge, Pagefile, Non-Paged Pool, диски).
+   - Нативные C# тесты производительности: CPU Single/Multi-Core, RAM Throughput (MB/s), Disk Sequential Read/Write (MB/s), доступная ОЗУ и число фоновых процессов.
+   - Автоматическое сравнение результатов До / После.
 
-3. **Глубокий клининг и деблоат**:
-   - Вырезка рекламы UWP, отключение телеметрии и фоновых сборщиков.
-   - Очистка очередей отчетов WER, дампов сбоев и кэшей.
+3. **`[3]` Диагностика и проверка стабильности (Windows 11)**
+   - Проверка совместимости с Windows 11, состояния анимаций, телеметрии, фоновых процессов и неизменности мыши/тачпада.
+   - Аудит готовности к многодневной работе без перезагрузки: Pagefile, критические службы ОС, Commit %, Non-Paged Pool, хендлы, `DISM /CheckHealth`, `PendingReboot` и ошибки Event Log за 24 часа.
 
-4. **Инженерный профайлер и стресс-скан**:
-   - Экспресс-замер задержек и расчет Gaming Index (0-100).
-   - Глубокий стресс-тест CPU, памяти и 4K Direct I/O с расчетом p99.
-
-## Безопасность и целостность
-- Резервное копирование: автоматическое создание System Restore Point и экспорт веток реестра перед изменениями.
-- Защита сетевого стека: VPN-туннели, прокси-маршруты и сетевые адаптеры полностью изолированы и не сбрасываются.
-- Исполнение в RAM: Zero-Disk Footprint без создания временных `.ps1` файлов на диске.
+4. **`[4]` Откат изменений**
+   - Восстановление исходных параметров реестра, служб, задач планировщика и анимаций из `backup_state.json` без вмешательства в настройки мыши и тачпада.
 
 ## Запуск
-Запустите `Windows_Master_Optimizer.bat` от имени Администратора.
+
+Запустите `Windows_Master_Optimizer.bat` (при необходимости автоматически запросит права администратора) или передайте аргумент:
+
+```cmd
+Windows_Master_Optimizer.bat 1   :: Полная оптимизация
+Windows_Master_Optimizer.bat 2   :: Бенчмарки и параметры ПК
+Windows_Master_Optimizer.bat 3   :: Диагностика и проверка стабильности
+Windows_Master_Optimizer.bat 4   :: Откат изменений
+```
