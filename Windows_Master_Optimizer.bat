@@ -450,7 +450,20 @@ function Get-RegistrySpecs {
         @{ Path='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR'; Name='AppCaptureEnabled'; Value=0; Type='DWord' },
         @{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; Name='AllowGameDVR'; Value=0; Type='DWord' },
         @{ Path='HKCU:\Software\Microsoft\GameBar'; Name='UseNexusForGameBarEnabled'; Value=0; Type='DWord' },
-        @{ Path='HKCU:\Software\Microsoft\GameBar'; Name='ShowStartupPanel'; Value=0; Type='DWord' }
+        @{ Path='HKCU:\Software\Microsoft\GameBar'; Name='ShowStartupPanel'; Value=0; Type='DWord' },
+        @{ Path='HKCU:\Software\Microsoft\GameBar'; Name='AutoGameModeEnabled'; Value=1; Type='DWord' },
+        @{ Path='HKCU:\Software\Microsoft\GameBar'; Name='AllowAutoGameMode'; Value=1; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\PolicyManager\default\ApplicationManagement\AllowGameDVR'; Name='value'; Value=0; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name='SystemResponsiveness'; Value=0; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name='NetworkThrottlingIndex'; Value=-1; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name='GPU Priority'; Value=8; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name='Priority'; Value=6; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name='Scheduling Category'; Value='High'; Type='String' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name='SFIO Priority'; Value='High'; Type='String' },
+        @{ Path='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel'; Name='GlobalTimerResolutionRequests'; Value=1; Type='DWord' },
+        @{ Path='HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling'; Name='PowerThrottlingOff'; Value=1; Type='DWord' },
+        @{ Path='HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'; Name='HwSchMode'; Value=2; Type='DWord' },
+        @{ Path='HKLM:\SOFTWARE\Microsoft\Windows\Dwm'; Name='OverlayTestMode'; Value=5; Type='DWord' }
     )
 }
 
@@ -462,6 +475,7 @@ function Get-TelemetryServicesList {
         'WerSvc',
         'RetailDemo',
         'MapsBroker',
+        'DusmSvc',
         'edgeupdate',
         'edgeupdatem'
     )
@@ -489,38 +503,143 @@ function Get-AutologgerNames {
     return @('Diagtrack-Listener', 'AutoLogger-Diagtrack-Listener', 'SQMLogger')
 }
 
-function Save-BackupState {
+function Get-ActivePowerSchemeGuid {
+    $out = (& powercfg.exe /getactivescheme 2>$null | Out-String)
+    if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
+        return $Matches[1].ToLowerInvariant()
+    }
+    return ''
+}
+
+function Set-OptimalPowerSchemeIfDefault {
+    $active = Get-ActivePowerSchemeGuid
+    if (-not $active) { return $null }
+    $defaultSlow = @('381b4222-f694-41f0-9685-ff5bb260df2e', 'a1841308-3541-4fab-bc81-f71556f20b4a')
+    if ($defaultSlow -notcontains $active) {
+        return @{ Changed = $false; Active = $active }
+    }
+    $listOut = (& powercfg.exe /list 2>$null | Out-String)
+    $preferred = @('e9a42b02-d5df-448d-aa00-03f14749eb61', '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c')
+    foreach ($pg in $preferred) {
+        if ($listOut -match $pg) {
+            & powercfg.exe /setactive $pg *> $null
+            if ($LASTEXITCODE -eq 0) {
+                return @{ Changed = $true; Old = $active; New = $pg }
+            }
+        }
+    }
+    if ($listOut -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+\([^\)]*(?:Максимальная производительность|Высокая производительность|Ultimate Performance|High performance)[^\)]*\)') {
+        $pg = $Matches[1].ToLowerInvariant()
+        & powercfg.exe /setactive $pg *> $null
+        if ($LASTEXITCODE -eq 0) {
+            return @{ Changed = $true; Old = $active; New = $pg }
+        }
+    }
+    return @{ Changed = $false; Active = $active }
+}
+
+function New-WinRestorePoint {
+    $srReg = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+    try {
+        if (-not (Test-Path $srReg)) { New-Item -Path $srReg -Force | Out-Null }
+        Set-ItemProperty -Path $srReg -Name 'SystemRestorePointCreationFrequency' -Value 0 -Type DWord -Force
+    } catch {}
+    $sysDrive = ($env:SystemDrive.TrimEnd('\')) + '\'
+    try {
+        Enable-ComputerRestore -Drive $sysDrive -ErrorAction SilentlyContinue *> $null
+    } catch {}
+    $desc = 'Win11Optimizer_' + (Get-Date -Format 'yyyyMMdd_HHmm')
+    try {
+        $srClass = Get-CimClass -Namespace 'root/default' -ClassName 'SystemRestore' -ErrorAction Stop
+        $res = Invoke-CimMethod -CimClass $srClass -MethodName 'CreateRestorePoint' -Arguments @{
+            Description = $desc
+            RestorePointType = [uint32]12
+            EventType = [uint32]100
+        } -ErrorAction Stop
+        if ($res.ReturnValue -eq 0) {
+            return @{ Ok = $true; Description = $desc }
+        }
+    } catch {}
+    try {
+        Checkpoint-Computer -Description $desc -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop *> $null
+        return @{ Ok = $true; Description = $desc }
+    } catch {
+        return @{ Ok = $false; Error = $_.Exception.Message }
+    }
+}
+
+function Capture-RegSpec([hashtable]$spec) {
+    $exists = $false
+    $oldVal = $null
+    $oldKind = 'Unknown'
+    if (Test-Path $spec.Path) {
+        try {
+            $rk = Get-Item -Path $spec.Path -ErrorAction Stop
+            $valNames = $rk.GetValueNames()
+            if ($valNames -contains $spec.Name) {
+                $exists = $true
+                $raw = $rk.GetValue($spec.Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                $oldKind = [string]$rk.GetValueKind($spec.Name)
+                if ($raw -is [byte[]]) {
+                    $oldVal = [Convert]::ToBase64String($raw)
+                } else {
+                    $oldVal = [string]$raw
+                }
+            }
+        } catch {}
+    }
+    return [ordered]@{
+        Path = $spec.Path
+        Name = $spec.Name
+        Existed = $exists
+        Kind = $oldKind
+        Value = $oldVal
+    }
+}
+
+function Sync-BackupState {
     if (Test-Path $script:BackupPath) {
+        try {
+            $existing = Get-Content -Path $script:BackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $regList = [System.Collections.ArrayList]@($existing.Registry)
+            $regKeys = @{}
+            foreach ($r in $regList) { $regKeys[($r.Path + '|' + $r.Name).ToLowerInvariant()] = $true }
+            $updated = $false
+            foreach ($spec in (Get-RegistrySpecs)) {
+                $k = ($spec.Path + '|' + $spec.Name).ToLowerInvariant()
+                if (-not $regKeys.ContainsKey($k)) {
+                    [void]$regList.Add((Capture-RegSpec $spec))
+                    $regKeys[$k] = $true
+                    $updated = $true
+                }
+            }
+            $svcList = [System.Collections.ArrayList]@($existing.Services)
+            $svcKeys = @{}
+            foreach ($s in $svcList) { $svcKeys[$s.Name.ToLowerInvariant()] = $true }
+            foreach ($sn in ((Get-TelemetryServicesList) + @('SysMain'))) {
+                if (-not $svcKeys.ContainsKey($sn.ToLowerInvariant())) {
+                    $sObj = Get-Service -Name $sn -ErrorAction SilentlyContinue
+                    if ($sObj) {
+                        [void]$svcList.Add([ordered]@{ Name = $sn; StartType = [string]$sObj.StartType; Status = [string]$sObj.Status })
+                        $updated = $true
+                    }
+                }
+            }
+            if (-not $existing.PSObject.Properties['PowerScheme']) {
+                $existing | Add-Member -NotePropertyName 'PowerScheme' -NotePropertyValue (Get-ActivePowerSchemeGuid) -Force
+                $updated = $true
+            }
+            if ($updated) {
+                $existing.Registry = @($regList)
+                $existing.Services = @($svcList)
+                $existing | ConvertTo-Json -Depth 6 | Set-Content -Path $script:BackupPath -Encoding UTF8
+            }
+        } catch {}
         return $false
     }
     $regBackups = @()
     foreach ($spec in (Get-RegistrySpecs)) {
-        $exists = $false
-        $oldVal = $null
-        $oldKind = 'Unknown'
-        if (Test-Path $spec.Path) {
-            try {
-                $rk = Get-Item -Path $spec.Path -ErrorAction Stop
-                $valNames = $rk.GetValueNames()
-                if ($valNames -contains $spec.Name) {
-                    $exists = $true
-                    $raw = $rk.GetValue($spec.Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    $oldKind = [string]$rk.GetValueKind($spec.Name)
-                    if ($raw -is [byte[]]) {
-                        $oldVal = [Convert]::ToBase64String($raw)
-                    } else {
-                        $oldVal = [string]$raw
-                    }
-                }
-            } catch {}
-        }
-        $regBackups += [ordered]@{
-            Path = $spec.Path
-            Name = $spec.Name
-            Existed = $exists
-            Kind = $oldKind
-            Value = $oldVal
-        }
+        $regBackups += Capture-RegSpec $spec
     }
 
     $svcBackups = @()
@@ -567,6 +686,7 @@ function Save-BackupState {
         CreatedAt = (Get-Date).ToString('o')
         OSBuild = [Environment]::OSVersion.Version.Build
         MemoryCompression = if ($mm) { [bool]$mm.MemoryCompression } else { $true }
+        PowerScheme = Get-ActivePowerSchemeGuid
         Registry = $regBackups
         Services = $svcBackups
         Tasks = $taskBackups
@@ -586,19 +706,33 @@ function Invoke-FullOptimization {
     }
 
     $mouseBefore = Save-MouseGuardIfMissing
-    $isNewBackup = Save-BackupState
+    $isNewBackup = Sync-BackupState
     if ($isNewBackup) {
         Write-Ok "Снимок исходного состояния сохранён в $script:BackupPath"
     } else {
-        Write-Info "Используется существующий исходный бэкап: $script:BackupPath"
+        Write-Info "Используется исходный бэкап (синхронизирован): $script:BackupPath"
     }
 
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $isAdmin) {
-        Write-Warn 'Запущено без прав администратора: HKLM-политики, службы и SysMain требуют запуска через батник (UAC).'
+    if ($isAdmin) {
+        Write-Info 'Создание системной точки восстановления Windows...'
+        $rp = New-WinRestorePoint
+        if ($rp.Ok) {
+            Write-Ok "Точка восстановления Windows создана: $($rp.Description)"
+        } else {
+            Write-Warn "Не удалось создать системную точку восстановления ($($rp.Error)). Продолжение по JSON-бэкапу."
+        }
+        $pwr = Set-OptimalPowerSchemeIfDefault
+        if ($pwr -and $pwr.Changed) {
+            Write-Ok "Схема питания переключена на высокую производительность ($($pwr.New))."
+        } elseif ($pwr) {
+            Write-Info "Текущая схема питания сохранена ($($pwr.Active))."
+        }
+    } else {
+        Write-Warn 'Запущено без прав администратора: точка восстановления, HKLM-антифриз, службы и SysMain требуют запуска через UAC.'
     }
 
-    Write-Info 'Применение параметров отклика UI, отключения анимаций и глушения телеметрии...'
+    Write-Info 'Применение параметров отклика UI, отключения анимаций, анти-фриза и глушения телеметрии...'
     $regApplied = 0
     $regSkipped = 0
     foreach ($spec in (Get-RegistrySpecs)) {
@@ -867,6 +1001,22 @@ function Invoke-Diagnostics {
         $warn++
     }
 
+    $mmResp = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'SystemResponsiveness').SystemResponsiveness
+    $mmNet = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'NetworkThrottlingIndex').NetworkThrottlingIndex
+    $timerRes = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' -Name 'GlobalTimerResolutionRequests').GlobalTimerResolutionRequests
+    $pwrThrot = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' -Name 'PowerThrottlingOff').PowerThrottlingOff
+    $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode').HwSchMode
+    $mpoOff = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name 'OverlayTestMode').OverlayTestMode
+    $gmOn = (Get-ItemProperty 'HKCU:\Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled').AutoGameModeEnabled
+    $gdvrOff = (Get-ItemProperty 'HKCU:\System\GameConfigStore' -Name 'GameDVR_Enabled').GameDVR_Enabled
+    if ($mmResp -eq 0 -and $mmNet -eq -1 -and $timerRes -eq 1 -and $pwrThrot -eq 1 -and $hags -eq 2 -and $mpoOff -eq 5 -and $gmOn -eq 1 -and $gdvrOff -eq 0) {
+        Write-Ok 'Анти-фриз и планировщик: MMCSS=0/-1, TimerRes=1, PowerThrotOff=1, HAGS=2, MPO=OFF(5), GameMode=ON, GameDVR=OFF.'
+        $pass++
+    } else {
+        Write-Warn "Анти-фриз не полностью применён (MMCSS=$mmResp/$mmNet, Timer=$timerRes, PwrThrotOff=$pwrThrot, HAGS=$hags, MPO=$mpoOff, GM=$gmOn, DVR=$gdvrOff)."
+        $warn++
+    }
+
     $telSvcsRunning = @(Get-Service -Name (Get-TelemetryServicesList) -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' })
     $allowTel = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name 'AllowTelemetry').AllowTelemetry
     $doMode = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' -Name 'DODownloadMode').DODownloadMode
@@ -970,6 +1120,39 @@ function Invoke-Diagnostics {
         }
     }
 
+    $nvErrs = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='nvlddmkm'; StartTime=(Get-Date).AddDays(-7)} -MaxEvents 30 -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @(14, 153) })
+    if ($nvErrs.Count -eq 0) {
+        Write-Ok 'Видеодрайвер NVIDIA (nvlddmkm 14/153 за 7 дн.): критических сбросов не обнаружено.'
+        $pass++
+    } else {
+        $lastNv = $nvErrs[0].TimeCreated.ToString('dd.MM HH:mm:ss')
+        Write-Warn "Видеодрайвер NVIDIA (nvlddmkm 14/153 за 7 дн.): $($nvErrs.Count) шт. (последний $lastNv) — проверьте перегрев/Overlay/MPO."
+        $warn++
+    }
+
+    if ($isAdmin) {
+        $rps = @(Get-CimInstance -Namespace 'root/default' -ClassName 'SystemRestore' -ErrorAction SilentlyContinue | Sort-Object SequenceNumber -Descending)
+        if ($rps.Count -gt 0) {
+            $lastRp = $rps[0]
+            Write-Ok ("Системная точка восстановления: #$($lastRp.SequenceNumber) $($lastRp.Description) (всего $($rps.Count)).")
+        } else {
+            Write-Info 'Системные точки восстановления: не найдены (будет создана при [1]).'
+        }
+    } else {
+        $hasBk = Test-Path $script:BackupPath
+        Write-Info "JSON-бэкап: $hasBk (проверка VSS-точек восстановления требует прав администратора)."
+    }
+
+    $topMem = @(Get-Process -ErrorAction SilentlyContinue | Group-Object ProcessName | ForEach-Object {
+        $ws = [math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB), 1)
+        $cpuS = [math]::Round((($_.Group | Measure-Object CPU -Sum).Sum), 1)
+        [PSCustomObject]@{ Name = $_.Name; Count = $_.Count; RamMB = $ws; CpuSec = $cpuS }
+    } | Sort-Object RamMB -Descending | Select-Object -First 5)
+    Write-Info 'Топ-5 процессов по ОЗУ прямо сейчас (главные потребители ресурсов):'
+    foreach ($tp in $topMem) {
+        Write-Host ("    - {0,-22} {1,7:N1} МБ | CPU {2,7:N1}s | x{3}" -f $tp.Name, $tp.RamMB, $tp.CpuSec, $tp.Count) -ForegroundColor Gray
+    }
+
     Write-Host ''
     Write-Host ("  ИТОГ ДИАГНОСТИКИ: PASS=$pass | WARN=$warn | FAIL=$fail") -ForegroundColor $(if ($fail -gt 0) { 'Red' } elseif ($warn -gt 0) { 'Yellow' } else { 'Green' })
     return $(if ($fail -gt 0) { 1 } else { 0 })
@@ -1034,6 +1217,10 @@ function Invoke-Rollback {
         }
     }
 
+    if ($data.PSObject.Properties['PowerScheme'] -and $data.PowerScheme) {
+        & powercfg.exe /setactive ([string]$data.PowerScheme) *> $null
+    }
+
     $minAnimNow = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name 'MinAnimate' -ErrorAction SilentlyContinue).MinAnimate
     [Win11Native]::SetAnimationsEnabled($minAnimNow -ne '0')
 
@@ -1058,7 +1245,7 @@ function Show-Menu {
         Write-Host ("  Win11 Build {0}  |  Аптайм: {1}д {2}ч {3}м  |  Мышь: ЗАЩИЩЕНА" -f $os.BuildNumber, $up.Days, $up.Hours, $up.Minutes) -ForegroundColor DarkCyan
         Write-Host '======================================================================' -ForegroundColor Cyan
         Write-Host ''
-        Write-Host '  [1] Полная оптимизация (Анимации=OFF, Отклик, Память, Телеметрия)' -ForegroundColor Green
+        Write-Host '  [1] Полная оптимизация (Точка восстановления, Анимации=OFF, Анти-фриз, Память, Телеметрия)' -ForegroundColor Green
         Write-Host '  [2] Бенчмарки и определение параметров ПК (До / После)' -ForegroundColor Yellow
         Write-Host '  [3] Диагностика и проверка стабильности (Windows 11 + ошибки)' -ForegroundColor Cyan
         Write-Host '  [4] Откат изменений (Восстановление из бэкапа)' -ForegroundColor Magenta
